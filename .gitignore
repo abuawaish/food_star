@@ -1,0 +1,6 @@
+__pycache__/
+.sf/
+.streamlit/secrets.toml
+pyproject.toml
+uv.lock
+.venv/

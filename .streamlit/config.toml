@@ -1,0 +1,17 @@
+[theme]
+primaryColor = "#F15A2A"
+backgroundColor = "#FFFDF9"
+secondaryBackgroundColor = "#FFF5EC"
+textColor = "#211D1A"
+font = "sans-serif"
+baseRadius = "large"
+buttonRadius = "large"
+showWidgetBorder = true
+baseFontWeight = 450
+headingFontWeights = [800, 780, 740, 700, 680, 650]
+
+[server]
+maxUploadSize = 10
+
+[browser]
+gatherUsageStats = false
