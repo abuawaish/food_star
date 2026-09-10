@@ -425,7 +425,7 @@ PAGE_CSS = """
 
     .section-bridge {
         display: grid;
-        height: 46px;
+        height: 58px;
         place-items: center;
     }
     .section-bridge span {
@@ -649,6 +649,7 @@ PAGE_CSS = """
         display: flex;
         align-items: center;
         gap: .72rem;
+        margin-bottom: .65rem;
         padding: .78rem .85rem;
         border-radius: 15px;
         animation: fs-fade-up .45s ease both;
@@ -1026,32 +1027,95 @@ PAGE_CSS = """
         100% { opacity: 0; transform: scale(1.35); }
     }
 
+    /* Consistent spacing rhythm for repeated feedback controls. */
+    .block-container { padding-bottom: 4rem; }
+
+    [class*="st-key-rating-row-"] {
+        margin-bottom: 1rem;
+        padding: 1rem 1rem 1.3rem;
+    }
+    .rating-result-wrap {
+        margin-top: -.2rem;
+        padding: .15rem 0 .65rem;
+    }
+
+    .st-key-feedback-card { padding-bottom: clamp(1.4rem, 4vw, 2.25rem); }
+    .st-key-feedback-card .micro-divider { margin: 1.55rem 0 1rem; }
+    .st-key-feedback-card [data-testid="stTextArea"] { margin-bottom: .25rem; }
+    .st-key-feedback-card [data-testid="stExpander"] {
+        margin-top: .35rem;
+        margin-bottom: .35rem;
+    }
+    .st-key-feedback-card .privacy-note {
+        margin-top: .5rem;
+        margin-bottom: .65rem;
+        padding: .9rem 1rem;
+    }
+    [data-testid="InputInstructions"] { margin-top: .25rem; }
+
+    [class*="st-key-submit-"] {
+        padding-top: .55rem;
+        padding-bottom: .15rem;
+    }
+    [class*="st-key-submit-"] button { margin-top: 0; }
+
     @media (max-width: 700px) {
-        .block-container { padding: .8rem .82rem 3.5rem; }
-        .foodstar-hero { min-height: 300px; padding: 1.45rem 1.25rem; border-radius: 25px; }
+        .block-container { padding: 1rem .75rem 3rem; }
+        .foodstar-hero { min-height: 300px; padding: 1.5rem 1.25rem; border-radius: 25px; }
         .hero-score { display: none; }
         .foodstar-tagline { max-width: 92%; }
         .st-key-menu-card,
         .st-key-selection-card,
         .st-key-feedback-card,
-        .st-key-success-card { border-radius: 22px; }
+        .st-key-success-card {
+            padding: 1.25rem;
+            border-radius: 22px;
+        }
+        .st-key-feedback-card { padding-bottom: 1.4rem; }
+        .section-bridge { height: 50px; }
+        .section-intro { gap: .8rem; margin-bottom: 1.1rem; }
         div[data-testid="stHorizontalBlock"] { gap: .55rem; }
         .journey-shell { padding: .72rem .55rem; }
         .journey-step { gap: .35rem; }
         .journey-copy small { display: none; }
         .journey-number { flex-basis: 27px; width: 27px; height: 27px; }
-        .rating-scale { grid-template-columns: repeat(2, 1fr); }
+        .rating-scale {
+            grid-template-columns: repeat(2, 1fr);
+            gap: .55rem;
+            margin-bottom: 1.15rem;
+        }
+        [class*="st-key-rating-row-"] {
+            margin-bottom: .9rem;
+            padding: .95rem .9rem 1.2rem;
+        }
+        .rating-result-wrap { padding-bottom: .55rem; }
+        .st-key-feedback-card .privacy-note {
+            align-items: flex-start;
+            padding: .85rem .9rem;
+        }
+        [class*="st-key-submit-"] { padding-top: .5rem; }
+        [class*="st-key-submit-"] button { min-height: 3.35rem !important; }
     }
 
     @media (max-width: 430px) {
+        .block-container { padding-right: .65rem; padding-left: .65rem; }
         .foodstar-hero { min-height: 310px; }
         .foodstar-brand { font-size: 3.25rem; }
         .hero-pill { font-size: .68rem; }
         .trust-strip { gap: .6rem 1rem; font-size: .65rem; }
         .journey-copy strong { font-size: .62rem; }
         .journey-line { width: 8px; }
+        .st-key-menu-card,
+        .st-key-selection-card,
+        .st-key-feedback-card,
+        .st-key-success-card { padding: 1rem; }
+        .st-key-feedback-card { padding-bottom: 1.25rem; }
+        .section-intro { gap: .7rem; margin-bottom: 1rem; }
         .section-index { flex-basis: 38px; width: 38px; height: 38px; }
         .upload-note { align-items: flex-start; flex-direction: column; gap: .1rem; }
+        [class*="st-key-rating-row-"] {
+            padding: .9rem .8rem 1.1rem;
+        }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1080,6 +1144,20 @@ def main() -> None:
         page_icon="✦",
         layout="centered",
         initial_sidebar_state="collapsed",
+        menu_items={
+            "Get Help": "https://github.com/abuawaish/food_star#readme",
+            "Report a bug": "https://github.com/abuawaish/food_star/issues/new",
+            "About": """
+                    ## ✦ FoodStar
+
+                    Mobile-friendly, dish-level restaurant feedback powered by Streamlit, OCR, and MongoDB Atlas.
+
+                    - **Version:** 1.0
+                    - **Author:** [abuawaish](https://github.com/abuawaish)
+                    - **Source:** [github.com/abuawaish/food_star](https://github.com/abuawaish/food_star)
+                    - **License:** [MIT](https://github.com/abuawaish/food_star/blob/main/LICENSE)
+                """,
+        },
     )
     st.markdown(PAGE_CSS, unsafe_allow_html=True)
     _initialize_session_state()
