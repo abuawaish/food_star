@@ -49,7 +49,7 @@ After a successful submission, **Submit another response** clears the previous r
 - PyMongo 4.17.0
 - MongoDB Atlas
 
-Python packages are exactly pinned in `requirements.txt`, `pyproject.toml`, and `uv.lock`. Tesseract is a separate native program and is not installed by `pip` or `uv`.
+Python packages are exactly pinned in `requirements.txt`. Tesseract is a separate native program and is not installed by `pip` or `uv`.
 
 ## Prerequisites
 
@@ -104,7 +104,7 @@ $env:FOODSTAR_MONGODB_DATABASE = "foodstar"
 $env:FOODSTAR_MONGODB_COLLECTION = "feedback"
 ```
 
-FoodStar deliberately stops with a configuration message if the required URI is missing. It does not silently fall back to temporary local storage.
+Menu entry, preview, OCR, and rating work before a database connection is needed. Submission requires configured storage. A failed save keeps the draft available for retry.
 
 ## Install and run on Windows
 
@@ -146,8 +146,9 @@ Run `deactivate` to leave an activated environment.
 If `uv` is installed:
 
 ```powershell
-uv sync
-uv run streamlit run app.py
+uv venv
+uv pip install -r requirements.txt
+uv run --no-project streamlit run app.py
 ```
 
 Streamlit prints a local URL after startup. Start it from the same terminal where any temporary environment variables were set.
@@ -232,6 +233,10 @@ The parser also:
 - Deduplicates matching dish names within the same category
 - Assigns dishes without a recognized heading to `Other`
 
+The preview uses a bounded JPEG thumbnail. The OCR engine reads a separate copy at up to 3,000 pixels on the long edge. Images above 24 megapixels are rejected before decoding. Camera orientation is applied automatically. Use **Rotate 90° clockwise** for sideways scans before extracting.
+
+For menus with aligned prices, FoodStar groups lines by column and keeps prices in the editable text. **View full OCR text** includes other detected lines, so you can recover unpriced items or details that the suggested menu missed. Image data and the editable menu stay in the current browser session across widget reruns. Removing an image or uploading an unreadable replacement preserves the reviewed dishes and ratings. A valid replacement starts a new menu.
+
 OCR and parsing are heuristic. Decorative layouts, multiple columns, low-resolution images, descriptions, or unusual price formats may need manual correction.
 
 ## Validation
@@ -246,6 +251,8 @@ Optional input rules:
 - Mobile number: maximum 30 characters, 7–15 digits, with spaces and common punctuation allowed
 
 Leading and trailing whitespace is removed by application validation. Blank optional values are stored as MongoDB `null`.
+
+Run `python -m unittest discover -s tests -v` from the project root. Install the Python dependencies first. OCR integration cases need Tesseract with English language data. Workflow tests use a test store and never require Atlas credentials.
 
 ## Data storage
 
@@ -295,15 +302,16 @@ food_star/
 │   ├── __init__.py                     # Package metadata
 │   ├── db.py                           # MongoDB Atlas configuration and persistence
 │   ├── models.py                       # Menu and customer data models
+│   ├── images.py                       # Upload validation, orientation, and preview
+│   ├── layout.py                       # OCR line grouping and column reconstruction
 │   ├── ocr.py                          # Image preprocessing, OCR, and menu parsing
 │   └── validation.py                   # Feedback validation and rating labels
 ├── .streamlit/
 │   ├── config.toml                     # Theme, upload limit, and telemetry
 │   └── secrets.toml.example            # Safe Atlas configuration template
 ├── packages.txt                        # Native Linux OCR dependencies
-├── pyproject.toml                      # Project metadata and pinned dependencies
 ├── requirements.txt                    # Pinned pip dependencies
-├── uv.lock                             # Reproducible uv dependency lock
+├── tests/                              # OCR and Streamlit workflow regressions
 └── README.md
 ```
 
@@ -361,6 +369,5 @@ FoodStar does not currently provide:
 - A persistent menu catalog or stored menu images
 - Automated schema migrations or retention cleanup
 - Cloud OCR independent of the deployed Tesseract package
-- An automated test suite
 
 Before production use, add access controls, observability, backup verification, retention automation, privacy safeguards, and operational monitoring appropriate to your requirements.

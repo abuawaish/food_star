@@ -9,7 +9,13 @@ from html import escape
 
 import streamlit as st
 
-from foodstar.db import FeedbackStore, PersistenceError, initialize_database
+from foodstar.db import (
+    FeedbackStore,
+    PersistenceConfigurationError,
+    PersistenceError,
+    initialize_database,
+)
+from foodstar.images import preview_uri
 from foodstar.models import CustomerInfo, MenuItem
 from foodstar.ocr import (
     OCRProcessingError,
@@ -18,7 +24,6 @@ from foodstar.ocr import (
     parse_menu_text,
 )
 from foodstar.validation import FeedbackValidationError, rating_label, validate_feedback
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -521,7 +526,8 @@ PAGE_CSS = """
     }
     [data-testid="stImage"] img {
         max-height: 430px;
-        object-fit: cover;
+        object-fit: contain;
+        background-color: var(--fs-paper);
         border: 1px solid rgba(98,70,53,.10);
         border-radius: 20px;
         box-shadow: var(--fs-shadow-soft);
@@ -1163,35 +1169,34 @@ def main() -> None:
     _initialize_session_state()
     _render_header()
 
-    try:
-        feedback_store = _feedback_store()
-    except PersistenceError:
-        LOGGER.exception("FoodStar database initialization failed")
-        st.error(
-            "FoodStar could not connect to its feedback database. "
-            "Please contact the restaurant."
-        )
-        st.caption("Check the MongoDB Atlas connection and Streamlit secrets.")
-        st.stop()
-
     if st.session_state.submission_complete:
         _render_success()
         return
 
-    _render_journey(_current_step())
+    journey = st.container()
     menu_items = _render_menu_capture()
     if not menu_items:
+        with journey:
+            _render_journey(1)
         _render_empty_state()
         return
 
     selected_items, menu_version = _render_item_selection(menu_items)
-    _render_feedback_form(selected_items, menu_version, feedback_store)
+    with journey:
+        _render_journey(3 if selected_items else 2)
+    _render_feedback_form(selected_items, menu_version)
 
 
 def _initialize_session_state() -> None:
     defaults = {
         "menu_text": "",
-        "upload_digest": "",
+        "menu_image": None,
+        "image_name": "",
+        "preview": "",
+        "quarter_turns": 0,
+        "upload_error": "",
+        "ocr_transcript": "",
+        "ocr_needs_review": False,
         "submission_complete": False,
         "saved_feedback_id": None,
         "celebrate_success": False,
@@ -1270,15 +1275,6 @@ def _render_journey(current_step: int) -> None:
     st.markdown("".join(fragments), unsafe_allow_html=True)
 
 
-def _current_step() -> int:
-    if any(
-        key.startswith("consumed_") and bool(value)
-        for key, value in st.session_state.items()
-    ):
-        return 3
-    return 2 if parse_menu_text(st.session_state.menu_text) else 1
-
-
 def _render_section_header(step: str, eyebrow: str, title: str, description: str) -> None:
     st.markdown(
         f"""
@@ -1293,6 +1289,46 @@ def _render_section_header(step: str, eyebrow: str, title: str, description: str
         """,
         unsafe_allow_html=True,
     )
+
+
+def _set_menu_text(text: str) -> None:
+    st.session_state.menu_text = text
+    st.session_state.menu_editor = text
+
+
+def _save_menu_edit() -> None:
+    st.session_state.menu_text = st.session_state.menu_editor
+    st.session_state.ocr_needs_review = False
+
+
+def _change_upload() -> None:
+    state = st.session_state
+    uploaded = state.get("menu_upload")
+    state.update(
+        menu_image=None, preview="", quarter_turns=0, image_name="", upload_error=""
+    )
+    if uploaded is None:
+        return
+    data = uploaded.getvalue()
+    try:
+        preview = preview_uri(data)
+    except OCRProcessingError as exc:
+        state.upload_error = str(exc)
+    else:
+        _clear_dynamic_state()
+        _set_menu_text("")
+        state.ocr_transcript = ""
+        state.ocr_needs_review = False
+        state.preview = preview
+        state.menu_image = data
+        state.image_name = uploaded.name
+
+
+def _rotate_menu() -> None:
+    state = st.session_state
+    turns = (state.quarter_turns + 1) % 4
+    state.preview = preview_uri(state.menu_image, turns)
+    state.quarter_turns = turns
 
 
 def _render_menu_capture() -> tuple[MenuItem, ...]:
@@ -1317,17 +1353,14 @@ def _render_menu_capture() -> tuple[MenuItem, ...]:
             "Menu image",
             type=("jpg", "jpeg", "png", "webp"),
             label_visibility="collapsed",
+            key="menu_upload",
+            on_change=_change_upload,
         )
+        if st.session_state.upload_error:
+            st.error(st.session_state.upload_error)
 
-        if uploaded_file is not None:
-            image_bytes = uploaded_file.getvalue()
-            upload_digest = hashlib.sha256(image_bytes).hexdigest()
-            if upload_digest != st.session_state.upload_digest:
-                _clear_dynamic_state()
-                st.session_state.upload_digest = upload_digest
-                st.session_state.menu_text = ""
-
-            safe_filename = escape(uploaded_file.name or "Uploaded menu")
+        if st.session_state.menu_image is not None:
+            safe_filename = escape(st.session_state.image_name or "Uploaded menu")
             st.markdown(
                 f"""
                 <div class="image-ready">
@@ -1338,38 +1371,58 @@ def _render_menu_capture() -> tuple[MenuItem, ...]:
                 """,
                 unsafe_allow_html=True,
             )
-            st.image(image_bytes, caption="Uploaded menu", width='stretch')
+            st.image(st.session_state.preview, caption="Uploaded menu", width="stretch")
+            st.button("Rotate 90° clockwise", on_click=_rotate_menu)
+            if uploaded_file is None:
+                # The uploader is recreated after the confirmation screen.
+                st.button("Remove saved image", on_click=_change_upload)
 
             process_column, sample_column = st.columns(2)
             with process_column:
                 process_menu = st.button(
                     "Extract menu items",
                     type="primary",
-                    width='stretch',
+                    width="stretch",
                 )
             with sample_column:
-                load_sample = st.button("Load sample", width='stretch')
+                load_sample = st.button("Load sample", width="stretch")
 
             if process_menu:
                 with st.spinner("Reading the menu image..."):
                     try:
-                        extraction = extract_menu(image_bytes)
+                        extraction = extract_menu(
+                            st.session_state.menu_image, st.session_state.quarter_turns
+                        )
                     except OCRUnavailableError as exc:
                         st.warning(str(exc))
                     except OCRProcessingError as exc:
                         st.error(str(exc))
                     else:
-                        st.session_state.menu_text = extraction.raw_text
+                        _set_menu_text(extraction.menu_text)
+                        st.session_state.ocr_transcript = extraction.raw_text
+                        st.session_state.ocr_needs_review = extraction.needs_review
                         st.rerun()
             if load_sample:
                 _load_sample_menu()
-        elif st.button("Try the sample menu", width='stretch'):
+        elif st.button("Try the sample menu", width="stretch"):
             _load_sample_menu()
 
-        st.markdown('<div class="micro-divider">Review and refine</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="micro-divider">Review and refine</div>', unsafe_allow_html=True
+        )
+        if st.session_state.ocr_needs_review:
+            st.warning(
+                "Some text was hard to read. Check against the preview or upload a closer crop of one menu column."
+            )
+        if st.session_state.ocr_transcript:
+            with st.expander("View full OCR text"):
+                st.text(st.session_state.ocr_transcript)
+        if "menu_editor" not in st.session_state:
+            st.session_state.menu_editor = st.session_state.menu_text
         st.text_area(
             "Detected menu text",
-            key="menu_text",
+            key="menu_editor",
+            on_change=_save_menu_edit,
             height=180,
             placeholder="Starters\nChicken Wings\nVeg Spring Roll\n\nMain Course\nButter Chicken",
             help="Put category headings and food items on separate lines. Remove any OCR mistakes.",
@@ -1377,14 +1430,16 @@ def _render_menu_capture() -> tuple[MenuItem, ...]:
 
         menu_items = parse_menu_text(st.session_state.menu_text)
         if st.session_state.menu_text:
-            if menu_items:
+            if menu_items and st.session_state.ocr_needs_review:
+                st.caption(f"{len(menu_items)} possible dishes. Edit any incorrect entries above.")
+            elif menu_items:
                 item_word = "dish" if len(menu_items) == 1 else "dishes"
                 st.markdown(
                     f"""
                     <div class="ready-banner">
                         <span class="ready-icon">✓</span>
                         <span><strong>{len(menu_items)} {item_word} ready</strong>
-                        <small>Your menu is prepared for selection.</small></span>
+                        <small>Review the names and categories before choosing your dishes.</small></span>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1398,7 +1453,9 @@ def _render_menu_capture() -> tuple[MenuItem, ...]:
 
 def _load_sample_menu() -> None:
     _clear_dynamic_state()
-    st.session_state.menu_text = SAMPLE_MENU
+    _set_menu_text(SAMPLE_MENU)
+    st.session_state.ocr_transcript = ""
+    st.session_state.ocr_needs_review = False
     st.rerun()
 
 
@@ -1479,7 +1536,6 @@ def _render_item_selection(
 def _render_feedback_form(
     selected_items: list[MenuItem],
     menu_version: str,
-    feedback_store: FeedbackStore,
 ) -> None:
     st.markdown('<div class="section-bridge"><span></span></div>', unsafe_allow_html=True)
     with st.container(key="feedback-card"):
@@ -1505,13 +1561,14 @@ def _render_feedback_form(
         if not selected_items:
             st.info("Select at least one consumed item above before submitting feedback.")
         else:
-            for item_number, item in enumerate(selected_items):
-                with st.container(key=f"rating-row-{menu_version}-{item_number}"):
+            for item in selected_items:
+                token = _item_token(item)
+                with st.container(key=f"rating-row-{menu_version}-{token}"):
                     rating = st.select_slider(
                         f"{item.name} rating",
                         options=list(range(1, 11)),
                         value=8,
-                        key=f"rating_{menu_version}_{item_number}_{_item_token(item)}",
+                        key=f"rating_{menu_version}_{token}",
                     )
                     numeric_rating = int(rating)
                     ratings[item] = numeric_rating
@@ -1567,8 +1624,9 @@ def _render_feedback_form(
         submitted = st.button(
             "Submit feedback",
             key=f"submit_{menu_version}",
+            disabled=not selected_items,
             type="primary",
-            width='stretch',
+            width="stretch",
         )
 
     if not submitted:
@@ -1582,7 +1640,7 @@ def _render_feedback_form(
             comment,
             customer,
         )
-        feedback_id = feedback_store.save_feedback(
+        feedback_id = _feedback_store().save_feedback(
             selected_items,
             ratings,
             normalized_comment,
@@ -1590,11 +1648,20 @@ def _render_feedback_form(
         )
     except FeedbackValidationError as exc:
         st.error(str(exc))
+    except PersistenceConfigurationError:
+        LOGGER.error("FoodStar feedback storage is not configured")
+        st.error(
+            "Feedback storage needs configuration. Your draft is still here. Please contact the restaurant."
+        )
     except PersistenceError:
         LOGGER.exception("FoodStar feedback persistence failed")
-        st.error("Your feedback could not be saved. Please wait a moment and try again.")
+        st.error(
+            "Your feedback could not be saved. Please wait a moment and try again."
+        )
     except ValueError:
-        st.error("Your feedback could not be saved. Please wait a moment and try again.")
+        st.error(
+            "Your feedback could not be saved. Please wait a moment and try again."
+        )
     else:
         st.session_state.saved_feedback_id = feedback_id
         st.session_state.submission_complete = True

@@ -7,21 +7,18 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path
 from typing import Final
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageStat
 
+from foodstar.images import OCRProcessingError, read_menu_image
+from foodstar.layout import menu_layout, read_lines
 from foodstar.models import MenuItem
 
 
 class OCRUnavailableError(RuntimeError):
     """Raised when the configured OCR engine cannot be used."""
-
-
-class OCRProcessingError(RuntimeError):
-    """Raised when an uploaded image cannot be processed by OCR."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +27,8 @@ class MenuExtraction:
 
     raw_text: str
     items: tuple[MenuItem, ...]
+    menu_text: str
+    needs_review: bool = False
 
 
 CATEGORY_ALIASES: Final[dict[str, str]] = {
@@ -104,20 +103,13 @@ CONTACT_PATTERN: Final[re.Pattern[str]] = re.compile(
 LANGUAGE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_+.-]+$")
 
 
-def extract_menu(image_bytes: bytes) -> MenuExtraction:
+def extract_menu(image_bytes: bytes, turns: int = 0) -> MenuExtraction:
     """Run local Tesseract OCR over an image and parse the resulting menu text."""
 
-    if not image_bytes:
-        raise OCRProcessingError("The uploaded image is empty.")
-
-    try:
-        with Image.open(BytesIO(image_bytes)) as source:
-            source.load()
-            image = _prepare_image(source)
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise OCRProcessingError(
-            "The uploaded file could not be read as a supported image."
-        ) from exc
+    source = read_menu_image(image_bytes, turns)
+    image = _prepare_image(source)
+    enlarged = image.width > source.width
+    del source
 
     try:
         import pytesseract
@@ -128,28 +120,62 @@ def extract_menu(image_bytes: bytes) -> MenuExtraction:
         ) from exc
 
     configured_command = os.getenv("FOODSTAR_TESSERACT_CMD")
-    tesseract_command = configured_command or shutil.which("tesseract")
+    tesseract_command = shutil.which(
+        str(Path(configured_command).expanduser())
+        if configured_command
+        else "tesseract"
+    )
     if not tesseract_command:
         raise OCRUnavailableError(
             "Tesseract OCR was not found. Install Tesseract and add it to PATH, set "
             "FOODSTAR_TESSERACT_CMD to its executable, or enter the menu text manually."
         )
-    if configured_command and not Path(configured_command).expanduser().is_file():
-        raise OCRUnavailableError(
-            "FOODSTAR_TESSERACT_CMD does not point to an existing executable."
-        )
-
     language = os.getenv("FOODSTAR_OCR_LANGUAGE", "eng").strip()
     if not language or not LANGUAGE_PATTERN.fullmatch(language):
         raise OCRUnavailableError("FOODSTAR_OCR_LANGUAGE contains invalid characters.")
 
     pytesseract.pytesseract.tesseract_cmd = str(tesseract_command)
-    try:
-        raw_text = pytesseract.image_to_string(
-            image,
+
+    def recognize(source: Image.Image, mode: int):
+        data = pytesseract.image_to_data(
+            source,
             lang=language,
-            config="--oem 3 --psm 6",
-        ).strip()
+            config=f"--oem 3 --psm {mode}",
+            output_type=pytesseract.Output.DICT,
+            timeout=18,
+        )
+        confidences = [
+            float(score)
+            for word, score in zip(data["text"], data["conf"])
+            if word.strip()
+        ]
+        mean_confidence = sum(confidences) / len(confidences) if confidences else 0
+        return read_lines(data), mean_confidence
+
+    try:
+        background = ImageStat.Stat(image).median[0]
+        if background < 110:
+            # Isolate light lettering from a dark patterned background.
+            ceiling = 255 - background
+            if enlarged:
+                # Keep antialiasing around small letters during enlargement.
+                low = background + 0.30 * ceiling
+                high = background + 0.77 * ceiling
+                sparse = image.point(
+                    lambda value: max(0, min(255, 255 * (high - value) / (high - low)))
+                )
+            else:
+                threshold = background + 0.55 * ceiling
+                sparse = image.point(lambda value: 0 if value > threshold else 255)
+        else:
+            sparse = image
+        lines, confidence = recognize(sparse, 11)
+        if len(lines) < 3:
+            alternate, alternate_confidence = recognize(image, 6)
+            if sum(len(line.text) for line in alternate) > sum(
+                len(line.text) for line in lines
+            ):
+                lines, confidence = alternate, alternate_confidence
     except pytesseract.TesseractNotFoundError as exc:
         raise OCRUnavailableError(
             "Tesseract OCR could not be started. Check FOODSTAR_TESSERACT_CMD or PATH."
@@ -158,13 +184,24 @@ def extract_menu(image_bytes: bytes) -> MenuExtraction:
         raise OCRProcessingError(
             "Tesseract could not read this image. Try a clearer image or enter the menu manually."
         ) from exc
+    except (RuntimeError, OSError) as exc:
+        raise OCRProcessingError(
+            "OCR could not finish. Crop to the menu, try a smaller image, or enter dishes manually."
+        ) from exc
 
-    if not raw_text:
+    raw_text = "\n".join(line.text for line in lines)
+    if not any(char.isalpha() for char in raw_text):
         raise OCRProcessingError(
             "No text was detected. Try a sharper, well-lit image or enter the menu manually."
         )
 
-    return MenuExtraction(raw_text=raw_text, items=parse_menu_text(raw_text))
+    menu_text = menu_layout(lines)
+    return MenuExtraction(
+        raw_text=raw_text,
+        items=parse_menu_text(menu_text),
+        menu_text=menu_text,
+        needs_review=confidence < 70,
+    )
 
 
 def parse_menu_text(text: str) -> tuple[MenuItem, ...]:
@@ -198,16 +235,11 @@ def parse_menu_text(text: str) -> tuple[MenuItem, ...]:
 
 
 def _prepare_image(image: Image.Image) -> Image.Image:
-    image = ImageOps.exif_transpose(image).convert("L")
-    image = ImageOps.autocontrast(image, cutoff=1)
-
-    max_dimension = 3000
-    if max(image.size) > max_dimension:
-        image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
-    elif image.width < 1400:
-        scale = min(2.0, 1400 / max(image.width, 1))
+    image = ImageOps.autocontrast(image.convert("L"))
+    scale = min(3.0, 2048 / max(image.size))
+    if scale > 1:
         image = image.resize(
-            (max(1, int(image.width * scale)), max(1, int(image.height * scale))),
+            (round(image.width * scale), round(image.height * scale)),
             Image.Resampling.LANCZOS,
         )
     return image
@@ -227,7 +259,8 @@ def _category_from_heading(line: str) -> str | None:
         return CATEGORY_ALIASES[normalized]
 
     words = heading.split()
-    is_short = 1 <= len(words) <= 4 and len(heading) <= 40
+    limit = 8 if line.endswith(":") else 4
+    is_short = 1 <= len(words) <= limit and len(heading) <= 60
     has_letters = any(character.isalpha() for character in heading)
     if (
         is_short
@@ -243,7 +276,7 @@ def _category_from_heading(line: str) -> str | None:
 def _clean_item_name(line: str) -> str:
     line = PRICE_PATTERN.sub("", line).strip()
     line = re.sub(r"\s*[|/]\s*(?:[$€£₹?]?\s*\d.*)$", "", line).strip()
-    line = line.rstrip(".-–—:;· ")
+    line = line.rstrip(".-–—:;· |")
     return re.sub(r"\s+", " ", line)
 
 
@@ -253,10 +286,10 @@ def _is_likely_item(line: str) -> bool:
     normalized = line.casefold().strip()
     if normalized in IGNORED_LINES or ONLY_PRICE_PATTERN.fullmatch(line):
         return False
-    if CONTACT_PATTERN.search(line) or not any(character.isalpha() for character in line):
+    if CONTACT_PATTERN.search(line) or not any(
+        character.isalpha() for character in line
+    ):
         return False
     if len(line.split()) > 10:
         return False
-    if line.endswith((".", "!", "?")) and len(line.split()) > 5:
-        return False
-    return True
+    return not (line.endswith((".", "!", "?")) and len(line.split()) > 5)
