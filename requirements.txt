@@ -1,4 +1,4 @@
 pillow==12.3.0
 pymongo==4.17.0
 pytesseract==0.3.13
-streamlit==1.60.0
+streamlit==1.67.0

@@ -42,7 +42,7 @@ After a successful submission, **Submit another response** clears the previous r
 ## Technology
 
 - Python 3.11+
-- Streamlit 1.60.0
+- Streamlit 1.67.0
 - Pillow 12.3.0
 - pytesseract 0.3.13
 - Tesseract OCR
